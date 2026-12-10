@@ -138,13 +138,22 @@ function V_Embeddings({ creds, code, setCode }) {
     { w: 'Cat', x: -0.48, y: 0.32, c: '#2e9bd6' }, { w: 'Feline', x: -0.2, y: 0.52, c: '#2e9bd6' },
     { w: 'Stock Market', x: 0.5, y: -0.46, c: '#f2553d' }, { w: 'Investment', x: 0.28, y: -0.26, c: '#f2553d' },
   ]
-  const wordsStr = (readList(code, 'words') || ['Cat', 'Feline', 'Stock Market', 'Investment']).join(', ')
-  const setWordsStr = (v) => setCode((c) => writeList(c, 'words', v.split(',').map((w) => w.trim()).filter(Boolean)))
+  const parseWords = (str) => str.split(',').map((w) => w.trim()).filter(Boolean)
+  const codeWordsStr = (readList(code, 'words') || ['Cat', 'Feline', 'Stock Market', 'Investment']).join(', ')
+  const [wordsInput, setWordsInput] = useState(codeWordsStr)
+  useEffect(() => {
+    if (parseWords(wordsInput).join(', ') !== codeWordsStr) setWordsInput(codeWordsStr)
+  }, [codeWordsStr])
+  const onWordsChange = (v) => {
+    setWordsInput(v)
+    setCode((c) => writeList(c, 'words', parseWords(v)))
+  }
   const [s, run] = useRun()
   const noEmbed = !PROVIDERS[creds.provider]?.embeds
 
   const goLive = () => run(async () => {
-    const words = wordsStr.split(',').map((w) => w.trim()).filter(Boolean).slice(0, 8)
+    const words = parseWords(wordsInput).slice(0, 8)
+    if (words.length < 2) throw new Error('Enter at least 2 comma-separated words to plot in vector space.')
     const vecs = await embed(creds.provider, creds.key, words)
     const coords = mds2d(vecs)
     const colorOf = (i) => ['#2e9bd6', '#f2553d', '#15b3a4', '#8a5cf0', '#f4a81d', '#ff7ca8', '#0e9a8c', '#f47b20'][i % 8]
@@ -162,7 +171,13 @@ function V_Embeddings({ creds, code, setCode }) {
   return (
     <div>
       <div className="temp-prompt">words:
-        <input className="inline-input" value={wordsStr} onChange={(e) => setWordsStr(e.target.value)} disabled={s.loading} />
+        <input
+          className="inline-input"
+          value={wordsInput}
+          onChange={(e) => onWordsChange(e.target.value)}
+          placeholder="comma-separated words, e.g. Cat, Feline, Stock Market, Investment"
+          disabled={s.loading}
+        />
       </div>
       <div className="embed-map">
         <svg viewBox="0 0 100 100" style={{ width: '100%', filter: 'url(#sketch)' }}>

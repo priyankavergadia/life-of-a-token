@@ -356,7 +356,7 @@ render_tool = Tool(
 # ==============================================================================
 # 4. DEFINE ADK AGENTS
 # ==============================================================================
-llm_model = VertexGeminiModel(model_name="gemini-1.5-pro")
+llm_model = VertexGeminiModel(model_name="gemini-2.5-flash")
 
 creative_director = Agent(
     name="Connie",

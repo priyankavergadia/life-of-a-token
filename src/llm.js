@@ -49,18 +49,35 @@ async function asJson(r) {
 const GEMINI_THINKING = { thinkingLevel: 'minimal' }
 
 // Pinned models to fall back to if the "-latest" alias rejects requests.
-const GEMINI_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+const GEMINI_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite']
 let geminiWorkingModel = null // remembered after the first success
 
-// POST a generateContent request. If Gemini rejects the thinking knob, retry
-// without it; if the model itself rejects the request, try the pinned models.
+// POST a generateContent request. If Gemini rejects optional generationConfig
+// knobs (thinkingConfig, topK, topP), retry with fewer knobs; if the model
+// itself rejects the request, fall back to pinned models.
 async function geminiGenerate(key, body) {
-  const send = (model, generationConfig) => fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, generationConfig }) },
-  ).then(asJson)
-  const { thinkingConfig, ...noThinking } = body.generationConfig
-  const configs = [body.generationConfig, noThinking]
+  const send = (model, generationConfig) => {
+    const payload = generationConfig ? { ...body, generationConfig } : body
+    return fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) },
+    ).then(asJson)
+  }
+  const configs = []
+  if (body.generationConfig) {
+    const gc = body.generationConfig
+    configs.push(gc)
+    if ('thinkingConfig' in gc) {
+      const { thinkingConfig, ...noThinking } = gc
+      configs.push(noThinking)
+      if ('topP' in noThinking || 'topK' in noThinking) {
+        const { topP, topK, ...minimal } = noThinking
+        configs.push(minimal)
+      }
+    }
+  } else {
+    configs.push(null)
+  }
   const models = geminiWorkingModel ? [geminiWorkingModel] : [PROVIDERS.gemini.model, ...GEMINI_FALLBACK_MODELS]
   let lastErr
   for (const model of models) {
@@ -73,7 +90,7 @@ async function geminiGenerate(key, body) {
   }
   throw lastErr
 }
-const geminiText = (j) => (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('')
+const geminiText = (j) => (j.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('')
 
 // Sampling knobs are shared across providers, but support differs:
 //   • temperature → all three
@@ -86,8 +103,7 @@ export async function chat(provider, key, { system, prompt, temperature = 0.7, m
     if (topK != null) generationConfig.topK = topK
     const body = { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig }
     if (system) body.systemInstruction = { parts: [{ text: system }] }
-    const j = await asJson(await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }))
-    return (j.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('').trim()
+    return geminiText(await geminiGenerate(key, body)).trim()
   }
   if (provider === 'openai') {
     const messages = []
@@ -144,10 +160,8 @@ export async function embed(provider, key, texts) {
 /* ------------------------------------------------------------------- VISION */
 export async function chatWithImage(provider, key, { prompt, base64, mime = 'image/png' }) {
   if (provider === 'gemini') {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${PROVIDERS.gemini.model}:generateContent?key=${encodeURIComponent(key)}`
     const body = { contents: [{ role: 'user', parts: [{ text: prompt }, { inline_data: { mime_type: mime, data: base64 } }] }] }
-    const j = await asJson(await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }))
-    return (j.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('').trim()
+    return geminiText(await geminiGenerate(key, body)).trim()
   }
   if (provider === 'openai') {
     const j = await asJson(await fetch('https://api.openai.com/v1/chat/completions', {
@@ -188,17 +202,16 @@ const TOOL = {
 
 export async function runAgent(provider, key, query) {
   if (provider === 'gemini') {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${PROVIDERS.gemini.model}:generateContent?key=${encodeURIComponent(key)}`
     const tools = [{ function_declarations: [{ name: TOOL.name, description: TOOL.description, parameters: { type: 'object', properties: { weight_kg: { type: 'number' }, destination: { type: 'string' } }, required: ['weight_kg', 'destination'] } }] }]
-    const c1 = await asJson(await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: query }] }], tools }) }))
+    const c1 = await geminiGenerate(key, { contents: [{ role: 'user', parts: [{ text: query }] }], tools })
     const modelContent = c1.candidates?.[0]?.content
     const parts = modelContent?.parts || []
     const fc = parts.find((p) => p.functionCall)?.functionCall
-    if (!fc) return { args: null, toolResult: null, answer: parts.filter((p) => !p.thought).map((p) => p.text || '').join('') || '(no tool call)' }
+    if (!fc) return { args: null, toolResult: null, answer: geminiText(c1) || '(no tool call)' }
     const toolResult = shippingCost(fc.args.weight_kg, fc.args.destination)
     // Preserve modelContent (including thoughtSignature on functionCall parts) as required by Gemini 2.5+
-    const c2 = await asJson(await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: query }] }, modelContent, { role: 'user', parts: [{ functionResponse: { name: TOOL.name, response: { result: toolResult } } }] }], tools }) }))
-    const answer = (c2.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('').trim()
+    const c2 = await geminiGenerate(key, { contents: [{ role: 'user', parts: [{ text: query }] }, modelContent, { role: 'user', parts: [{ functionResponse: { name: TOOL.name, response: { result: toolResult } } }] }], tools })
+    const answer = geminiText(c2).trim()
     return { args: fc.args, toolResult, answer }
   }
   if (provider === 'openai') {
@@ -374,26 +387,30 @@ export async function visionJSON(provider, key, { prompt, base64, mime = 'image/
 // Generic multi-tool agent loop. tools: [{name, description, properties, required, fn}]
 // fn(args) -> string. Returns { trace: [{name,args,result}], answer }.
 export async function runAgentMulti(provider, key, query, tools, system, maxRounds = 5) {
+  if (!tools || !tools.length) {
+    const answer = await chat(provider, key, { system, prompt: query, temperature: 0.2, maxTokens: 400 })
+    return { trace: [], answer }
+  }
   const byName = Object.fromEntries(tools.map((t) => [t.name, t]))
+  const execTool = (name, args) => (byName[name] ? String(byName[name].fn(args)) : `Error: tool "${name}" is not available.`)
   const trace = []
 
   if (provider === 'gemini') {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${PROVIDERS.gemini.model}:generateContent?key=${encodeURIComponent(key)}`
     const decls = tools.map((t) => ({ name: t.name, description: t.description, parameters: { type: 'object', properties: t.properties, required: t.required || [] } }))
     const contents = [{ role: 'user', parts: [{ text: query }] }]
     const base = { tools: [{ function_declarations: decls }] }
     if (system) base.systemInstruction = { parts: [{ text: system }] }
     for (let r = 0; r < maxRounds; r++) {
-      const j = await asJson(await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...base, contents }) }))
+      const j = await geminiGenerate(key, { ...base, contents })
       const modelContent = j.candidates?.[0]?.content
       const parts = modelContent?.parts || []
       const calls = parts.filter((p) => p.functionCall).map((p) => p.functionCall)
-      if (!calls.length) return { trace, answer: parts.filter((p) => !p.thought).map((p) => p.text || '').join('').trim() }
+      if (!calls.length) return { trace, answer: geminiText(j).trim() }
       // Push the full modelContent so thoughtSignature on functionCall parts is preserved across turns
       contents.push(modelContent)
       const respParts = []
       for (const c of calls) {
-        const result = String(byName[c.name].fn(c.args))
+        const result = execTool(c.name, c.args)
         trace.push({ name: c.name, args: c.args, result })
         respParts.push({ functionResponse: { name: c.name, response: { result } } })
       }
@@ -414,7 +431,7 @@ export async function runAgentMulti(provider, key, query, tools, system, maxRoun
       messages.push(msg)
       for (const call of msg.tool_calls) {
         const args = JSON.parse(call.function.arguments || '{}')
-        const result = String(byName[call.function.name].fn(args))
+        const result = execTool(call.function.name, args)
         trace.push({ name: call.function.name, args, result })
         messages.push({ role: 'tool', tool_call_id: call.id, content: result })
       }
@@ -433,7 +450,7 @@ export async function runAgentMulti(provider, key, query, tools, system, maxRoun
       messages.push({ role: 'assistant', content: j.content })
       const results = []
       for (const u of uses) {
-        const result = String(byName[u.name].fn(u.input))
+        const result = execTool(u.name, u.input)
         trace.push({ name: u.name, args: u.input, result })
         results.push({ type: 'tool_result', tool_use_id: u.id, content: result })
       }

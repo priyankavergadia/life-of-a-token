@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { ArrowDoodle } from './Doodles.jsx'
 import { PROVIDERS, chat, chatJSON, runAgentMulti } from './llm.js'
 import { Reveal, useRun, Spinner, LiveErr, LiveBadge, NeedKey, StepJourney, readStr, writeStr, readNum, writeNum } from './labkit.jsx'
@@ -941,6 +941,9 @@ const HANDBOOK_PREFIX = 'Acme Global Handbook + MCP Tool Schemas (4,200 static t
 function V_C8_CacheStream({ creds, code, setCode }) {
   const [cached, setCached] = useState(true)
   const [streamedText, setStreamedText] = useState('')
+  const timersRef = useRef([])
+  const clearTimers = () => { timersRef.current.forEach(clearTimeout); timersRef.current = [] }
+  useEffect(() => clearTimers, [])
   const question = readStr(code, 'question', 'How many business days do standard refunds take, and what do Enterprise plans include?')
   const setQuestion = (v) => setCode((c) => writeStr(c, 'question', v))
   const [s, run] = useRun()
@@ -948,6 +951,7 @@ function V_C8_CacheStream({ creds, code, setCode }) {
   const demoFull = 'Standard refunds take 5 business days. Enterprise annual plans also get a 30-day money-back guarantee plus dedicated SLA support.'
 
   const goLive = () => run(async () => {
+    clearTimers()
     setStreamedText('')
     const t0 = performance.now()
     const ans = await chat(creds.provider, creds.key, {
@@ -958,11 +962,9 @@ function V_C8_CacheStream({ creds, code, setCode }) {
     })
     const totalMs = Math.round(performance.now() - t0)
     const words = ans.split(' ')
-    words.forEach((w, i) => {
-      setTimeout(() => {
-        setStreamedText((prev) => (prev ? prev + ' ' + w : w))
-      }, i * (cached ? 28 : 55))
-    })
+    timersRef.current = words.map((w, i) => setTimeout(() => {
+      setStreamedText((prev) => (prev ? prev + ' ' + w : w))
+    }, i * (cached ? 28 : 55)))
     return { ans, totalMs, ttft: cached ? Math.min(220, Math.round(totalMs * 0.22)) : totalMs }
   })
 
