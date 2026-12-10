@@ -65,16 +65,30 @@ export function EditableCode({ value, onChange, file = 'lab.py' }) {
    Tolerant regex helpers for the controlled snippets in this app. They read and
    write simple `name = "..."` / `name = 1.0` assignments so editing a control
    updates the code text, and editing the code updates the controls. */
+function unescapePy(s, q) {
+  return s.replace(new RegExp('\\\\([' + q + '\\\\])', 'g'), '$1')
+}
+function escapePy(val, q) {
+  return String(val).replace(/\\/g, '\\\\').replace(new RegExp(q, 'g'), '\\' + q)
+}
 export function readStr(code, name, fallback = '') {
-  const m = code.match(new RegExp(name + '\\s*=\\s*(?:f\\s*)?(["\\\'])([\\s\\S]*?)\\1'))
-  return m ? m[2] : fallback
+  const mD = code.match(new RegExp(name + '\\s*=\\s*(?:f\\s*)?"((?:\\\\.|[^"\\\\])*)"'))
+  if (mD) return unescapePy(mD[1], '"')
+  const mS = code.match(new RegExp(name + "\\s*=\\s*(?:f\\s*)?'((?:\\\\.|[^'\\\\])*)'"))
+  if (mS) return unescapePy(mS[1], "'")
+  return fallback
 }
 export function writeStr(code, name, val) {
-  const re = new RegExp('(' + name + '\\s*=\\s*(?:f\\s*)?")(?:[\\s\\S]*?)(")')
-  const re2 = new RegExp("(" + name + "\\s*=\\s*(?:f\\s*)?')(?:[\\s\\S]*?)(')")
-  const safe = String(val).replace(/"/g, '\\"')
-  if (re.test(code)) return code.replace(re, `$1${safe}$2`)
-  if (re2.test(code)) return code.replace(re2, `$1${String(val).replace(/'/g, "\\'")}$2`)
+  const reD = new RegExp('(' + name + '\\s*=\\s*(?:f\\s*)?")(?:\\\\.|[^"\\\\])*(")')
+  const reS = new RegExp("(" + name + "\\s*=\\s*(?:f\\s*)?')(?:\\\\.|[^'\\\\])*(')")
+  if (reD.test(code)) {
+    const safe = escapePy(val, '"')
+    return code.replace(reD, (_, pre, post) => pre + safe + post)
+  }
+  if (reS.test(code)) {
+    const safe = escapePy(val, "'")
+    return code.replace(reS, (_, pre, post) => pre + safe + post)
+  }
   return code
 }
 export function readNum(code, name, fallback = 0) {
@@ -83,23 +97,26 @@ export function readNum(code, name, fallback = 0) {
 }
 export function writeNum(code, name, val) {
   const re = new RegExp('(' + name + '\\s*=\\s*)(-?\\d+\\.?\\d*)')
-  if (re.test(code)) return code.replace(re, `$1${val}`)
+  if (re.test(code)) return code.replace(re, (_, pre) => pre + String(val))
   return code
 }
 // Read a Python list literal of strings:  name = ["a", "b", ...]  →  ['a','b']
+const LIST_BODY = '(?:[^\\]"\']|"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\')*'
 export function readList(code, name) {
-  const m = code.match(new RegExp(name + '\\s*=\\s*\\[([\\s\\S]*?)\\]'))
+  const m = code.match(new RegExp(name + '\\s*=\\s*\\[(' + LIST_BODY + ')\\]'))
   if (!m) return null
   const items = []
-  const re = /(["\'])([\s\S]*?)\1/g
+  const re = /"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'/g
   let it
-  while ((it = re.exec(m[1]))) items.push(it[2])
+  while ((it = re.exec(m[1]))) {
+    items.push(it[1] != null ? unescapePy(it[1], '"') : unescapePy(it[2], "'"))
+  }
   return items
 }
 export function writeList(code, name, arr) {
-  const re = new RegExp('(' + name + '\\s*=\\s*\\[)[\\s\\S]*?(\\])')
-  const body = arr.map((s) => `\n  "${String(s).replace(/"/g, '\\"')}",`).join('') + '\n'
-  if (re.test(code)) return code.replace(re, `$1${body}$2`)
+  const re = new RegExp('(' + name + '\\s*=\\s*\\[)' + LIST_BODY + '(\\])')
+  const body = arr.map((s) => `\n  "${escapePy(s, '"')}",`).join('') + '\n'
+  if (re.test(code)) return code.replace(re, (_, pre, post) => pre + body + post)
   return code
 }
 

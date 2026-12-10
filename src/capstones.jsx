@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowDoodle } from './Doodles.jsx'
 import { PROVIDERS, chat, embed, cosine, chatJSON, visionJSON, runAgentMulti } from './llm.js'
@@ -200,8 +200,16 @@ function kbList(shared, code) {
 }
 function V_C2_KB({ shared, setShared, code, setCode }) {
   const policies = kbList(shared, code)
+  const fromCode = code && readList(code, 'company_policies')
+  const codeKey = fromCode ? fromCode.join('\n') : null
   // Display the raw text the user is editing; fall back to the derived list joined.
   const text = shared?.kbText ?? policies.join('\n')
+  // Keep code → textarea two-way sync when the user edits `company_policies` in the code editor.
+  useEffect(() => {
+    if (codeKey == null) return
+    const normText = text.split('\n').map((l) => l.trim()).filter(Boolean).join('\n')
+    if (normText !== codeKey) setShared((s) => ({ ...s, kbText: codeKey }))
+  }, [codeKey])
   const setText = (v) => {
     setShared((s) => ({ ...s, kbText: v }))
     const arr = v.split('\n').map((l) => l.trim()).filter(Boolean)
@@ -403,7 +411,7 @@ answer = (prompt | llm).invoke({
     "context": "\\n".join(docs),
     "question": question })`,
     explain: <><p>Top-2 matching policies are pasted into the prompt; the strict system instruction makes the model <b>refuse</b> anything else — even jailbreak attempts.</p><div className="note"><b>Try each question for real →</b> watch in-domain succeed and out-of-domain get refused.</div></> },
-  { id: 'm', tab: 'RAG vs Fine-tune', kicker: 'Step 3 · Level up', title: 'Two ways to steer a model', file: 'rag_vs_finetune.py', pose: 'point', color: '#f47b20', Visual: V_C2_VS, editable: true,
+  { id: 'm', tab: 'RAG vs Fine-tune', kicker: 'Step 3 · Level up', title: 'Two ways to steer a model', file: 'rag_vs_finetune.py', pose: 'point', color: '#f47b20', Visual: V_C2_VS,
     code: `# Two different jobs — knowledge vs behaviour.
 
 # ── RAG: add new FACTS (look them up at runtime) ──
